@@ -1,3 +1,4 @@
+// Package config reads a service's settings from its environment, once, at startup.
 package config
 
 import (
@@ -7,21 +8,26 @@ import (
 	"time"
 )
 
+// Config is everything a lighthouse service reads from its environment.
 type Config struct {
-	Service         string // indentity, monitor, billing
-	Env             string
+	Service         string // identity, monitor, billing
+	Env             string // dev or prod
 	HTTPAddr        string
 	DatabaseURL     string
+	IdentityURL     string
 	LogLevel        slog.Level
 	ShutdownTimeout time.Duration
 }
 
+// Load reads one service's config through getenv. On a laptop everything has a default,
+// and in prod DATABASE_URL must be set.
 func Load(service, addr string, getenv func(string) string) (Config, error) {
 	c := Config{
 		Service:     service,
 		Env:         or(getenv("lighthouse_ENV"), "dev"),
 		HTTPAddr:    or(getenv("HTTP_ADDR"), addr),
 		DatabaseURL: getenv("DATABASE_URL"),
+		IdentityURL: getenv("IDENTITY_URL"),
 	}
 	var errs []error
 	if err := c.LogLevel.UnmarshalText([]byte(or(getenv("LOG_LEVEL"), "info"))); err != nil {
@@ -34,7 +40,8 @@ func Load(service, addr string, getenv func(string) string) (Config, error) {
 	c.ShutdownTimeout = d
 	switch c.Env {
 	case "dev":
-		c.DatabaseURL = or(c.DatabaseURL, "postgres://lighthouse:lighthouse@localhost:5432/"+service)
+		c.DatabaseURL = or(c.DatabaseURL, "postgres://localhost:5432/"+service)
+		c.IdentityURL = or(c.IdentityURL, "http://localhost:8081")
 	case "prod":
 		if c.DatabaseURL == "" {
 			errs = append(errs, errors.New("DATABASE_URL is required in prod"))
@@ -45,7 +52,7 @@ func Load(service, addr string, getenv func(string) string) (Config, error) {
 	return c, errors.Join(errs...)
 }
 
-// or returns v, or def when v is empty
+// or returns v, or def when v is empty.
 func or(v, def string) string {
 	if v == "" {
 		return def

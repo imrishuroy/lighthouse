@@ -8,9 +8,12 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/imrishuroy/lighthouse/gen/lighthouse/identity/v1/identityv1connect"
+	"github.com/imrishuroy/lighthouse/internal/identity"
 	"github.com/imrishuroy/lighthouse/internal/platform/config"
 	"github.com/imrishuroy/lighthouse/internal/platform/logs"
 	"github.com/imrishuroy/lighthouse/internal/platform/postgres"
+	"github.com/imrishuroy/lighthouse/internal/platform/rpc"
 	"github.com/imrishuroy/lighthouse/internal/platform/server"
 )
 
@@ -39,5 +42,7 @@ func run() error {
 
 	srv := server.New(log)
 	srv.AddCheck("postgres", db.Ping)
+	orgs := identity.NewHandler(identity.NewMemoryStore())
+	srv.Handle(identityv1connect.NewOrganizationServiceHandler(orgs, rpc.HandlerOptions(log)))
 	return srv.Run(ctx, cfg.HTTPAddr, cfg.ShutdownTimeout)
 }
