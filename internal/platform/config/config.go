@@ -5,28 +5,40 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 )
 
-// Config is everything a lighthouse service reads from its environment.
+// Config is everything a Lighthouse service reads from its environment.
 type Config struct {
 	Service         string // identity, monitor, billing
 	Env             string // dev or prod
 	HTTPAddr        string
 	DatabaseURL     string
+	MigrateURL      string
 	IdentityURL     string
 	LogLevel        slog.Level
 	ShutdownTimeout time.Duration
 }
 
+// A Need is something a service can't start without in prod.
+type Need int
+
+const (
+	Database Need = iota // its own Postgres database
+	Migrate              // the same database, as the role that owns its tables
+	Identity             // the identity service
+)
+
 // Load reads one service's config through getenv. On a laptop everything has a default,
-// and in prod DATABASE_URL must be set.
-func Load(service, addr string, getenv func(string) string) (Config, error) {
+// and in prod what the service needs must be set.
+func Load(service, addr string, getenv func(string) string, needs ...Need) (Config, error) {
 	c := Config{
 		Service:     service,
-		Env:         or(getenv("lighthouse_ENV"), "dev"),
+		Env:         or(getenv("LIGHTHOUSE_ENV"), "dev"),
 		HTTPAddr:    or(getenv("HTTP_ADDR"), addr),
 		DatabaseURL: getenv("DATABASE_URL"),
+		MigrateURL:  getenv("MIGRATE_URL"),
 		IdentityURL: getenv("IDENTITY_URL"),
 	}
 	var errs []error
@@ -40,16 +52,30 @@ func Load(service, addr string, getenv func(string) string) (Config, error) {
 	c.ShutdownTimeout = d
 	switch c.Env {
 	case "dev":
-		c.DatabaseURL = or(c.DatabaseURL, "postgres://localhost:5432/"+service)
+		c.DatabaseURL = or(c.DatabaseURL, devURL(service, "app"))
+		c.MigrateURL = or(c.MigrateURL, devURL(service, "owner"))
 		c.IdentityURL = or(c.IdentityURL, "http://localhost:8081")
 	case "prod":
-		if c.DatabaseURL == "" {
+		if c.DatabaseURL == "" && slices.Contains(needs, Database) {
 			errs = append(errs, errors.New("DATABASE_URL is required in prod"))
 		}
+		if c.MigrateURL == "" && slices.Contains(needs, Migrate) {
+			errs = append(errs, errors.New("MIGRATE_URL is required in prod"))
+		}
+		if c.IdentityURL == "" && slices.Contains(needs, Identity) {
+			errs = append(errs, errors.New("IDENTITY_URL is required in prod"))
+		}
 	default:
-		errs = append(errs, fmt.Errorf("lighthouse_ENV: %q is not dev or prod", c.Env))
+		errs = append(errs, fmt.Errorf("LIGHTHOUSE_ENV: %q is not dev or prod", c.Env))
 	}
 	return c, errors.Join(errs...)
+}
+
+// devURL is a service's database in the Compose Postgres, as one of its two roles.
+// On a laptop, a role's password is its name.
+func devURL(service, role string) string {
+	name := service + "_" + role
+	return "postgres://" + name + ":" + name + "@localhost:5432/" + service
 }
 
 // or returns v, or def when v is empty.

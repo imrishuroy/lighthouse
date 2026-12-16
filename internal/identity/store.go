@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 	"uuid"
+
+	"github.com/imrishuroy/lighthouse/internal/platform/tenant"
 )
 
 // An Organization is a tenant: one customer account, and the owner of everything in it.
@@ -29,16 +31,23 @@ type Store interface {
 	Get(ctx context.Context, id uuid.UUID) (Organization, error)
 }
 
-// MemoryStore is a Store in two maps, behind a mutex. A restart forgets everything.
+// MemoryStore is a Store and a MemberStore in maps, behind a mutex. A restart forgets everything.
 type MemoryStore struct {
-	mu    sync.Mutex
-	orgs  map[uuid.UUID]Organization
-	slugs map[string]bool
+	mu      sync.Mutex
+	orgs    map[uuid.UUID]Organization
+	slugs   map[string]bool
+	members map[uuid.UUID][]Member // keyed by org (tenant) ID
+	emails  map[string]bool        // "orgID:email" pairs already used
 }
 
 // NewMemoryStore returns an empty store.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{orgs: map[uuid.UUID]Organization{}, slugs: map[string]bool{}}
+	return &MemoryStore{
+		orgs:    map[uuid.UUID]Organization{},
+		slugs:   map[string]bool{},
+		members: map[uuid.UUID][]Member{},
+		emails:  map[string]bool{},
+	}
 }
 
 // Create adds org, or returns ErrSlugTaken.
@@ -61,4 +70,36 @@ func (s *MemoryStore) Get(ctx context.Context, id uuid.UUID) (Organization, erro
 		return Organization{}, ErrNotFound
 	}
 	return org, nil
+}
+
+// AddMember adds a member to the org in ctx, or returns ErrNotFound / ErrMemberExists.
+func (s *MemoryStore) AddMember(ctx context.Context, email, role string) (Member, error) {
+	org, ok := tenant.From(ctx)
+	if !ok {
+		return Member{}, tenant.ErrNoTenant
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.orgs[org]; !exists {
+		return Member{}, ErrNotFound
+	}
+	key := org.String() + ":" + email
+	if s.emails[key] {
+		return Member{}, ErrMemberExists
+	}
+	m := Member{ID: uuid.NewV7(), TenantID: org, Email: email, Role: role, CreatedAt: time.Now().UTC()}
+	s.members[org] = append(s.members[org], m)
+	s.emails[key] = true
+	return m, nil
+}
+
+// ListMembers returns the members of the org in ctx, in insertion order.
+func (s *MemoryStore) ListMembers(ctx context.Context) ([]Member, error) {
+	org, ok := tenant.From(ctx)
+	if !ok {
+		return nil, tenant.ErrNoTenant
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Member{}, s.members[org]...), nil
 }
