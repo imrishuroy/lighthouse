@@ -31,5 +31,4 @@ func Open(ctx context.Context, url, service string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("postgres: %w", err)
 	}
 	return pool, nil
-
 }

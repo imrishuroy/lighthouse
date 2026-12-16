@@ -6,7 +6,7 @@ import (
 )
 
 func TestLoad(t *testing.T) {
-	prod := map[string]string{"lighthouse_ENV": "prod", "DATABASE_URL": "postgres://db/identity"}
+	prod := map[string]string{"LIGHTHOUSE_ENV": "prod", "DATABASE_URL": "postgres://db/identity"}
 	tests := []struct {
 		name    string
 		env     map[string]string
@@ -14,14 +14,14 @@ func TestLoad(t *testing.T) {
 	}{
 		{"laptop defaults", nil, ""},
 		{"prod with a url", prod, ""},
-		{"prod without a url", map[string]string{"lighthouse_ENV": "prod"}, "required in prod"},
-		{"unknown env", map[string]string{"lighthouse_ENV": "staging"}, "lighthouse_ENV"},
+		{"prod without a url", map[string]string{"LIGHTHOUSE_ENV": "prod"}, "required in prod"},
+		{"unknown env", map[string]string{"LIGHTHOUSE_ENV": "staging"}, "LIGHTHOUSE_ENV"},
 		{"bad log level", map[string]string{"LOG_LEVEL": "loud"}, "LOG_LEVEL"},
 		{"bad timeout", map[string]string{"SHUTDOWN_TIMEOUT": "soon"}, "SHUTDOWN_TIMEOUT"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, err := Load("identity", ":8081", func(k string) string { return tt.env[k] })
+			c, err := Load("identity", ":8081", func(k string) string { return tt.env[k] }, Database)
 			if tt.wantErr == "" && err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -32,5 +32,31 @@ func TestLoad(t *testing.T) {
 				t.Fatalf("wrong address or database: %+v", c)
 			}
 		})
+	}
+}
+
+// A service is only asked for what it needs. The gateway has no database, but it must find identity.
+func TestLoadNeeds(t *testing.T) {
+	prod := func(k string) string { return map[string]string{"LIGHTHOUSE_ENV": "prod"}[k] }
+	if _, err := Load("gateway", ":8080", prod); err != nil {
+		t.Fatalf("with no needs, got %v", err)
+	}
+	_, err := Load("gateway", ":8080", prod, Identity)
+	if err == nil || !strings.Contains(err.Error(), "IDENTITY_URL") {
+		t.Fatalf("got %v, want an error about IDENTITY_URL", err)
+	}
+}
+
+// On a laptop, the service and its migrations log in as two different roles.
+func TestDevRoles(t *testing.T) {
+	c, err := Load("identity", ":8081", func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(c.DatabaseURL, "//identity_app:") {
+		t.Fatalf("the service logs in with %s", c.DatabaseURL)
+	}
+	if !strings.Contains(c.MigrateURL, "//identity_owner:") {
+		t.Fatalf("the migrations log in with %s", c.MigrateURL)
 	}
 }

@@ -9,6 +9,19 @@ import (
 	identityv1 "github.com/imrishuroy/lighthouse/gen/lighthouse/identity/v1"
 )
 
+// newStoreWithOrg creates a MemoryStore and pre-creates one organization, returning both.
+func newStoreWithOrg(t *testing.T) (*MemoryStore, string) {
+	t.Helper()
+	store := NewMemoryStore()
+	res, err := NewHandler(store).CreateOrganization(t.Context(), &identityv1.CreateOrganizationRequest{
+		Name: "Acme Inc", Slug: "acme",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store, res.GetOrganization().GetId()
+}
+
 func TestCreateOrganization(t *testing.T) {
 	const ok = connect.Code(0)
 	tests := []struct {
@@ -77,4 +90,76 @@ func TestGetOrganization(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAddMember(t *testing.T) {
+	const ok = connect.Code(0)
+	store, orgID := newStoreWithOrg(t)
+	h := NewMemberHandler(store)
+	tests := []struct {
+		name, orgID, email, role string
+		want                     connect.Code
+	}{
+		// one store across all cases: the duplicate runs after the first add
+		{"good add", orgID, "ada@acme.test", "owner", ok},
+		{"duplicate email", orgID, "ada@acme.test", "admin", connect.CodeAlreadyExists},
+		{"bad org ID", "not-a-uuid", "bob@acme.test", "member", connect.CodeInvalidArgument},
+		{"bad email", orgID, "not-an-email", "member", connect.CodeInvalidArgument},
+		{"email with display name", orgID, "Ada <ada@acme.test>", "member", connect.CodeInvalidArgument},
+		{"bad role", orgID, "carol@acme.test", "superuser", connect.CodeInvalidArgument},
+		{"org not found", uuid.NewV7().String(), "dan@acme.test", "member", connect.CodeNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := &identityv1.AddMemberRequest{OrganizationId: tt.orgID, Email: tt.email, Role: tt.role}
+			res, err := h.AddMember(t.Context(), req)
+			if tt.want != ok {
+				if connect.CodeOf(err) != tt.want {
+					t.Fatalf("got %v, want %s", err, tt.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.GetMember().GetEmail() != tt.email {
+				t.Fatalf("got email %q, want %q", res.GetMember().GetEmail(), tt.email)
+			}
+		})
+	}
+}
+
+func TestListMembers(t *testing.T) {
+	store, orgID := newStoreWithOrg(t)
+	h := NewMemberHandler(store)
+
+	t.Run("empty", func(t *testing.T) {
+		res, err := h.ListMembers(t.Context(), &identityv1.ListMembersRequest{OrganizationId: orgID})
+		if err != nil || len(res.GetMembers()) != 0 {
+			t.Fatalf("got %d members, %v", len(res.GetMembers()), err)
+		}
+	})
+
+	t.Run("bad org ID", func(t *testing.T) {
+		_, err := h.ListMembers(t.Context(), &identityv1.ListMembersRequest{OrganizationId: "not-a-uuid"})
+		if connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("got %v, want CodeInvalidArgument", err)
+		}
+	})
+
+	if _, err := h.AddMember(t.Context(), &identityv1.AddMemberRequest{
+		OrganizationId: orgID, Email: "ada@acme.test", Role: "owner",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("one member", func(t *testing.T) {
+		res, err := h.ListMembers(t.Context(), &identityv1.ListMembersRequest{OrganizationId: orgID})
+		if err != nil || len(res.GetMembers()) != 1 {
+			t.Fatalf("got %d members, %v", len(res.GetMembers()), err)
+		}
+		if got := res.GetMembers()[0].GetEmail(); got != "ada@acme.test" {
+			t.Fatalf("got email %q, want ada@acme.test", got)
+		}
+	})
 }
